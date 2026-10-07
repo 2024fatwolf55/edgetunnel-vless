@@ -5335,9 +5335,30 @@ function Surge订阅配置文件热补丁(content, url, config_JSON) {
 }
 
 async function 请求日志记录(env, request, 访问IP, 请求类型 = "Get_SUB", config_JSON, 是否写入KV日志 = true) {
+
+	// 日志URL脱敏: 由 ~/scripts/apply_logmask.py 维护, 上游合并后由 edgetunnel-sync.sh 自动重打。
+	// 凭证不进日志: token/uuid 等参数只留 sha256 前 8 位, 仍可区分主令牌与每日滚动令牌。
+	const 日志脱敏参数 = ['token', 'uuid', 'key', 'pass', 'pswd', 'password', 'email', 'globalapikey', 'apitoken', 'accountid'];
+	async function 脱敏日志URL(u) {
+		try {
+			const 原 = new URL(u);
+			for (const k of [...原.searchParams.keys()]) {
+				const v = 原.searchParams.get(k);
+				if (v && 日志脱敏参数.includes(k.toLowerCase())) {
+					const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+					const hex = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 8);
+					原.searchParams.set(k, 'sha256-' + hex);
+				}
+			}
+			return 原.toString();
+		} catch (e) {
+			return String(u).replace(/([?&])(token|uuid|key|pass|pswd|password|email|globalapikey|apitoken|accountid)=[^&]*/gi, '$1$2=sha256-redacted');
+		}
+	}
 	try {
 		const 当前时间 = new Date();
-		const 日志内容 = { TYPE: 请求类型, IP: 访问IP, ASN: `AS${request.cf.asn || '0'} ${request.cf.asOrganization || 'Unknown'}`, CC: `${request.cf.country || 'N/A'} ${request.cf.city || 'N/A'}`, URL: request.url, UA: request.headers.get('User-Agent') || 'Unknown', TIME: 当前时间.getTime() };
+		const 日志URL = await 脱敏日志URL(request.url);
+		const 日志内容 = { TYPE: 请求类型, IP: 访问IP, ASN: `AS${request.cf.asn || '0'} ${request.cf.asOrganization || 'Unknown'}`, CC: `${request.cf.country || 'N/A'} ${request.cf.city || 'N/A'}`, URL: 日志URL, UA: request.headers.get('User-Agent') || 'Unknown', TIME: 当前时间.getTime() };
 		if (config_JSON.TG.启用) {
 			try {
 				const TG_TXT = await env.KV.get('tg.json');
@@ -5376,7 +5397,7 @@ async function 请求日志记录(env, request, 访问IP, 请求类型 = "Get_SU
 				if (!Array.isArray(日志数组)) { 日志数组 = [日志内容] }
 				else if (请求类型 !== "Get_SUB") {
 					const 三十分钟前时间戳 = 当前时间.getTime() - 30 * 60 * 1000;
-					if (日志数组.some(log => log.TYPE !== "Get_SUB" && log.IP === 访问IP && log.URL === request.url && log.UA === (request.headers.get('User-Agent') || 'Unknown') && log.TIME >= 三十分钟前时间戳)) return;
+					if (日志数组.some(log => log.TYPE !== "Get_SUB" && log.IP === 访问IP && log.URL === 日志URL && log.UA === (request.headers.get('User-Agent') || 'Unknown') && log.TIME >= 三十分钟前时间戳)) return;
 					日志数组.push(日志内容);
 					while (JSON.stringify(日志数组, null, 2).length > KV容量限制 * 1024 * 1024 && 日志数组.length > 0) 日志数组.shift();
 				} else {
