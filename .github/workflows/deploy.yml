@@ -46,16 +46,25 @@ jobs:
             --compatibility-flag nodejs_compat
 
       - name: Verify deployment
+        env:
+          VERIFY_UUID: ${{ secrets.VERIFY_UUID }}
+          VERIFY_SUB_TOKEN: ${{ secrets.VERIFY_SUB_TOKEN }}
         run: |
+          # 凭据一律走 GitHub Secrets，不再硬编码在仓库里。
+          if [ -z "$VERIFY_UUID" ] || [ -z "$VERIFY_SUB_TOKEN" ]; then
+            echo "[Skip] 未配置 VERIFY_UUID / VERIFY_SUB_TOKEN，跳过部署后验证"
+            exit 0
+          fi
+
           # Wait for deployment to propagate
           sleep 10
-          
+
           # Check version endpoint
-          VERSION=$(curl -s "https://vless.fatwolf55.asia/version?uuid=fc2bdade-9fa9-4bf9-9695-7983cb0c1f11" | grep -o '"Version":[0-9]*' | head -1)
+          VERSION=$(curl -s "https://vless.fatwolf55.asia/version?uuid=${VERIFY_UUID}" | grep -o '"Version":[0-9]*' | head -1)
           echo "Deployment verified - Worker version: $VERSION"
-          
+
           # Check subscription endpoint
-          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://vless.fatwolf55.asia/sub?token=f05819ca0a1ab7fe7faf6682a22165a7")
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://vless.fatwolf55.asia/sub?token=${VERIFY_SUB_TOKEN}")
           if [ "$HTTP_CODE" = "200" ]; then
             echo "✓ Subscription endpoint working (HTTP $HTTP_CODE)"
           else

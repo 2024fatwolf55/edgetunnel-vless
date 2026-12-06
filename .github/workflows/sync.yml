@@ -30,9 +30,9 @@ jobs:
           git fetch upstream main
 
           if git diff --quiet HEAD upstream/main; then
-            # 内容和上游一致，直接对齐，顺带清理历史分叉留下的多余 merge commit
-            git reset --hard upstream/main
-            git push --force-with-lease origin main
+            # 与上游内容一致：不做任何改写。原先的 git reset --hard + force-push
+            # 会抹掉本仓库自己的提交历史（含本地定制），已移除。
+            echo "[Info] 与上游内容一致，无需同步。"
           else
             # 有本地修改，保持原来的合并方式，不覆盖任何人的改动
             if ! git pull --no-rebase upstream main; then
