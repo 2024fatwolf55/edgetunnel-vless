@@ -45,6 +45,65 @@ jobs:
             --compatibility-date 2025-11-04
             --compatibility-flag nodejs_compat
 
+      - name: Restore observability redact_query_string
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/edgetunnel-vless"
+          AUTH="Authorization: Bearer $CF_API_TOKEN"
+
+          # wrangler.tomls [observability] does not support redact_query_string,
+          # so every wrangler deploy resets it to false. Re-arm it via the
+          # script multipart channel (the only verified settings-write path).
+          curl -sf -m 30 "$API/settings" -H "$AUTH" -o /tmp/settings.json
+          curl -sf -m 120 -D /tmp/live.head "$API" -H "$AUTH" -o /tmp/live.bin
+          BOUND=$(grep -i '^content-type:' /tmp/live.head | sed -n 's/.*boundary=\([^;]*\).*/\1/p' | tr -d '"\r' | head -1)
+          [ -n "$BOUND" ] || { echo NO_BOUNDARY; exit 1; }
+          python3 - "$BOUND" <<'PY'
+          import hashlib, json, sys
+          bound = sys.argv[1].encode()
+          data = open('/tmp/live.bin', 'rb').read()
+          assert data.rstrip().endswith(b'--' + bound + b'--'), 'truncated multipart response'
+          best = b''
+          for p in data.split(b'--' + bound):
+              i = p.find(b'\r\n\r\n')
+              if i < 0:
+                  continue
+              body = p[i + 4:].rstrip(b'\r\n')
+              if len(body) > len(best):
+                  best = body
+          assert len(best) > 300000, 'script part too small: %d' % len(best)
+          open('/tmp/live.js', 'wb').write(best)
+          print('script sha16', hashlib.sha256(best).hexdigest()[:16], 'size', len(best))
+          d = json.load(open('/tmp/settings.json'))
+          assert d.get('success'), d
+          r = dict(d['result'])
+          r.pop('errors', None)
+          r['bindings'] = [
+              {'name': b['name'], 'type': 'inherit'} if b.get('type') == 'secret_text' else b
+              for b in r['bindings']
+          ]
+          r['main_module'] = '_worker.js'
+          obs = dict(r.get('observability') or {})
+          obs['enabled'] = True
+          obs['head_sampling_rate'] = 0.1
+          obs['redact_query_string'] = True
+          obs['logs'] = dict(obs.get('logs') or {}, enabled=True, head_sampling_rate=0.1, persist=True, invocation_logs=True)
+          obs['traces'] = dict(obs.get('traces') or {}, enabled=False, persist=True, head_sampling_rate=0.1)
+          r['observability'] = obs
+          json.dump(r, open('/tmp/meta.json', 'w'))
+          print('metadata ready')
+          PY
+          curl -sf -m 180 -X PUT "$API" -H "$AUTH" \
+            -F "metadata=@/tmp/meta.json;type=application/json" \
+            -F "_worker.js=@/tmp/live.js;filename=_worker.js;type=application/javascript+module" \
+            -o /tmp/put.json || { echo PUT_HTTP_FAIL; exit 1; }
+          python3 -c "import json;d=json.load(open('/tmp/put.json'));assert d.get('success'),d;print('PUT ok')"
+          curl -sf -m 30 "$API/settings" -H "$AUTH" -o /tmp/after.json
+          python3 -c "import json;d=json.load(open('/tmp/after.json'));o=(d.get('result') or {}).get('observability') or {};assert o.get('redact_query_string') is True,o;print('REDACT_RESTORED ok')"
+
       - name: Verify deployment
         env:
           VERIFY_UUID: ${{ secrets.VERIFY_UUID }}
