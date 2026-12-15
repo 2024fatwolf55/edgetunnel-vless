@@ -1,3 +1,6 @@
+# Logpush to R2 (30 day retention) + observability 10% sampling (低采样, 因为流量大)
+logpush = true
+
 name = "edgetunnel-vless"
 main = "_worker.js"
 compatibility_date = "2025-11-04"
@@ -6,4 +9,8 @@ keep_vars = true
 
 [[kv_namespaces]]
 binding = "KV"
-id = "36f1cdc027624a519038a48a3424c1a5"
+id = "f31309b2c9424f73b717f922d0a4f593"
+
+[observability]
+enabled = true
+head_sampling_rate = 0.1
